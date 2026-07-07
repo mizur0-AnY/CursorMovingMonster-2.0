@@ -1,0 +1,256 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Существо за курсором</title>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        html, body {
+            width: 100%;
+            height: 100%;
+            overflow: hidden;
+            background: #000;
+            cursor: none;
+        }
+        canvas {
+            display: block;
+            width: 100%;
+            height: 100%;
+        }
+        .hint {
+            position: fixed;
+            left: 16px;
+            bottom: 16px;
+            color: rgba(255, 255, 255, 0.35);
+            font: 13px/1.4 system-ui, sans-serif;
+            pointer-events: none;
+            user-select: none;
+        }
+    </style>
+</head>
+<body>
+    <canvas id="canvas"></canvas>
+    <div class="hint">Двигайте мышью — существо будет следовать за курсором</div>
+
+    <script>
+        const canvas = document.getElementById("canvas");
+        const ctx = canvas.getContext("2d");
+
+        const mouse = { x: innerWidth / 2, y: innerHeight / 2 };
+        const SEGMENT_COUNT = 52;
+        const SEGMENT_LENGTH = 11;
+        const HEAD_SPEED = 0.18;
+
+        const spine = Array.from({ length: SEGMENT_COUNT }, (_, i) => ({
+            x: innerWidth / 2 - i * SEGMENT_LENGTH,
+            y: innerHeight / 2
+        }));
+
+        const legs = [
+            { spineIndex: 10, side: -1, upper: 34, lower: 28, phase: 0 },
+            { spineIndex: 16, side: 1, upper: 36, lower: 30, phase: Math.PI },
+            { spineIndex: 24, side: -1, upper: 32, lower: 26, phase: Math.PI * 0.5 },
+            { spineIndex: 30, side: 1, upper: 34, lower: 28, phase: Math.PI * 1.5 }
+        ];
+
+        let time = 0;
+
+        function resize() {
+            const dpr = devicePixelRatio || 1;
+            canvas.width = innerWidth * dpr;
+            canvas.height = innerHeight * dpr;
+            ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        }
+
+        function updateSpine() {
+            spine[0].x += (mouse.x - spine[0].x) * HEAD_SPEED;
+            spine[0].y += (mouse.y - spine[0].y) * HEAD_SPEED;
+
+            for (let i = 1; i < spine.length; i++) {
+                const prev = spine[i - 1];
+                const curr = spine[i];
+                const dx = prev.x - curr.x;
+                const dy = prev.y - curr.y;
+                const dist = Math.hypot(dx, dy) || 0.0001;
+                const t = SEGMENT_LENGTH / dist;
+                curr.x = prev.x - dx * t;
+                curr.y = prev.y - dy * t;
+            }
+        }
+
+        function spineAngle(index) {
+            const a = spine[index];
+            const b = spine[Math.min(index + 1, spine.length - 1)];
+            return Math.atan2(b.y - a.y, b.x - a.x);
+        }
+
+        function ribWidth(index) {
+            const center = (spine.length - 1) / 2;
+            const t = 1 - Math.abs(index - center) / center;
+            return 6 + t * 34;
+        }
+
+        function drawLine(x1, y1, x2, y2) {
+            ctx.beginPath();
+            ctx.moveTo(x1, y1);
+            ctx.lineTo(x2, y2);
+            ctx.stroke();
+        }
+
+        function drawRibs() {
+            for (let i = 2; i < spine.length - 2; i += 2) {
+                const p = spine[i];
+                const angle = spineAngle(i);
+                const perp = angle + Math.PI / 2;
+                const width = ribWidth(i);
+                const bulge = width * 0.35;
+
+                const x1 = p.x + Math.cos(perp) * width;
+                const y1 = p.y + Math.sin(perp) * width;
+                const x2 = p.x - Math.cos(perp) * width;
+                const y2 = p.y - Math.sin(perp) * width;
+                const cx = p.x + Math.cos(angle) * bulge;
+                const cy = p.y + Math.sin(angle) * bulge;
+
+                ctx.beginPath();
+                ctx.moveTo(x1, y1);
+                ctx.quadraticCurveTo(cx, cy, x2, y2);
+                ctx.stroke();
+            }
+        }
+
+        function solveLeg(rootX, rootY, targetX, targetY, upperLen, lowerLen) {
+            const dx = targetX - rootX;
+            const dy = targetY - rootY;
+            const dist = Math.hypot(dx, dy);
+            const maxReach = upperLen + lowerLen - 0.001;
+            const clamped = Math.min(dist, maxReach);
+            const angleToTarget = Math.atan2(dy, dx);
+
+            const cosLaw = (a, b, c) =>
+                Math.acos(Math.max(-1, Math.min(1, (a * a + c * c - b * b) / (2 * a * c))));
+
+            const kneeAngle = cosLaw(upperLen, lowerLen, clamped);
+            const shoulderAngle = angleToTarget - kneeAngle;
+
+            const kneeX = rootX + Math.cos(shoulderAngle) * upperLen;
+            const kneeY = rootY + Math.sin(shoulderAngle) * upperLen;
+
+            return { kneeX, kneeY, footX: targetX, footY: targetY };
+        }
+
+        function drawFoot(x, y, angle) {
+            const toes = 5;
+            for (let i = 0; i < toes; i++) {
+                const toeAngle = angle + (i - (toes - 1) / 2) * 0.28;
+                const len = 8 + (i % 2) * 2;
+                drawLine(
+                    x, y,
+                    x + Math.cos(toeAngle) * len,
+                    y + Math.sin(toeAngle) * len
+                );
+            }
+        }
+
+        function drawLegs() {
+            const speed = Math.hypot(
+                spine[0].x - spine[3].x,
+                spine[0].y - spine[3].y
+            );
+
+            legs.forEach((leg) => {
+                const root = spine[leg.spineIndex];
+                const angle = spineAngle(leg.spineIndex);
+                const perp = angle + Math.PI / 2;
+                const stride = Math.sin(time * 0.12 + leg.phase) * (8 + speed * 0.08);
+                const lift = Math.max(0, Math.sin(time * 0.12 + leg.phase)) * 10;
+
+                const rootX = root.x + Math.cos(perp) * leg.side * 10;
+                const rootY = root.y + Math.sin(perp) * leg.side * 10;
+                const targetX = rootX + Math.cos(perp) * leg.side * (26 + stride) + Math.cos(angle) * 8;
+                const targetY = rootY + Math.sin(perp) * leg.side * (26 + stride) + Math.sin(angle) * 8 - lift;
+
+                const solved = solveLeg(rootX, rootY, targetX, targetY, leg.upper, leg.lower);
+                drawLine(rootX, rootY, solved.kneeX, solved.kneeY);
+                drawLine(solved.kneeX, solved.kneeY, solved.footX, solved.footY);
+                drawFoot(
+                    solved.footX,
+                    solved.footY,
+                    Math.atan2(solved.footY - solved.kneeY, solved.footX - solved.kneeX) + Math.PI / 2
+                );
+            });
+        }
+
+        function drawHead() {
+            const head = spine[0];
+            const angle = spineAngle(0);
+            const perp = angle + Math.PI / 2;
+
+            drawLine(head.x, head.y, head.x + Math.cos(angle) * 14, head.y + Math.sin(angle) * 14);
+
+            const eyeX = head.x + Math.cos(angle) * 4 + Math.cos(perp) * 3;
+            const eyeY = head.y + Math.sin(angle) * 4 + Math.sin(perp) * 3;
+            ctx.beginPath();
+            ctx.arc(eyeX, eyeY, 2.2, 0, Math.PI * 2);
+            ctx.stroke();
+
+            for (let i = -1; i <= 1; i += 2) {
+                drawLine(
+                    head.x + Math.cos(angle) * 6,
+                    head.y + Math.sin(angle) * 6,
+                    head.x + Math.cos(angle) * 14 + Math.cos(perp) * i * 8,
+                    head.y + Math.sin(angle) * 14 + Math.sin(perp) * i * 8
+                );
+            }
+        }
+
+        function drawTail() {
+            const tailStart = spine.length - 8;
+            for (let i = tailStart; i < spine.length - 1; i++) {
+                drawLine(spine[i].x, spine[i].y, spine[i + 1].x, spine[i + 1].y);
+            }
+        }
+
+        function drawSpine() {
+            for (let i = 0; i < spine.length - 1; i++) {
+                drawLine(spine[i].x, spine[i].y, spine[i + 1].x, spine[i + 1].y);
+            }
+        }
+
+        function draw() {
+            ctx.clearRect(0, 0, innerWidth, innerHeight);
+            ctx.strokeStyle = "#fff";
+            ctx.lineWidth = 1;
+            ctx.lineCap = "round";
+            ctx.lineJoin = "round";
+
+            updateSpine();
+            drawSpine();
+            drawRibs();
+            drawLegs();
+            drawHead();
+            drawTail();
+
+            time += 1;
+            requestAnimationFrame(draw);
+        }
+
+        window.addEventListener("resize", resize);
+        window.addEventListener("mousemove", (event) => {
+            mouse.x = event.clientX;
+            mouse.y = event.clientY;
+        });
+
+        window.addEventListener("touchmove", (event) => {
+            if (event.touches[0]) {
+                mouse.x = event.touches[0].clientX;
+                mouse.y = event.touches[0].clientY;
+            }
+        }, { passive: true });
+
+        resize();
+        draw();
+    </script>
+</body>
+</html>
